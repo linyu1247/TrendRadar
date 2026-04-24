@@ -5,11 +5,26 @@
 """
 
 from pathlib import Path
-from typing import Dict, List, Optional
+import shutil
+from typing import Dict, List, Optional, Tuple
 
 from ..services.data_service import DataService
 from ..utils.validators import validate_platforms
 from ..utils.errors import MCPError, CrawlTaskError
+
+# 导入 TrendRadar 核心库
+try:
+    from trendradar.context import AppContext
+    from trendradar.core import load_config
+    from trendradar.crawler import DataFetcher
+    from trendradar.crawler.rss import RSSFetcher
+    from trendradar.storage import convert_crawl_results_to_news_data, get_storage_manager
+    from trendradar.ai import AIAnalyzer
+    from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
+    from trendradar.utils.time import get_configured_time, format_date_folder, format_time_filename
+except ImportError:
+    # 兼容环境问题
+    pass
 
 
 class SystemManagementTools:
@@ -138,6 +153,7 @@ class SystemManagementTools:
                 html_path = storage.save_html_report(html_content, html_filename)
                 if html_path:
                     saved_files["html"] = html_path
+                    
 
         except Exception as e:
             print(f"[System] 数据保存失败: {e}")
@@ -278,6 +294,258 @@ class SystemManagementTools:
                     "traceback": traceback.format_exc()
                 }
             }
+
+    def run_full_pipeline(
+        self,
+        send_notification: bool = False,
+        include_rss: bool = True,
+        save_to_local: bool = True
+    ) -> Dict:
+        """
+        执行完整的爬取、分析、更新和（可选）推送流水线。
+
+        这是最强大的自动化工具，它会整合所有配置的任务，并自动同步到 Dashboard。
+        AI 分析将根据配置文件自动决定是否执行。
+
+        Args:
+            send_notification: 是否发送推送通知，默认 False
+            include_rss: 是否包含 RSS 抓取，默认 True
+            save_to_local: 是否保存到本地，默认 True
+
+        Returns:
+            执行摘要字典
+        """
+        try:
+            from ..services.cache_service import get_cache
+            
+            # 1. 初始化上下文
+            config = load_config()
+            ctx = AppContext(config)
+            timezone = ctx.timezone
+            current_time = ctx.get_time()
+            crawl_date = ctx.format_date()
+            crawl_time_str = ctx.format_time()
+            
+            summary_info = {
+                "start_time": current_time.strftime("%Y-%m-%d %H:%M:%S"),
+                "tasks": []
+            }
+
+            # 2. 抓取热榜平台
+            platform_results = {}
+            platform_id_to_name = {}
+            platform_failed_ids = []
+            
+            if config.get("ENABLE_CRAWLER", True):
+                print(f"[Pipeline] 开始抓取热榜平台...")
+                target_platforms, ids = self._resolve_target_platforms(
+                    config.get("PLATFORMS", []), None
+                )
+                
+                proxy_url = config.get("DEFAULT_PROXY") if config.get("USE_PROXY") else None
+                
+                fetcher = DataFetcher(proxy_url=proxy_url)
+                platform_results, platform_id_to_name, platform_failed_ids = fetcher.crawl_websites(
+                    ids_list=ids,
+                    request_interval=config.get("REQUEST_INTERVAL", 100)
+                )
+                
+                # 保存热榜数据
+                news_data = convert_crawl_results_to_news_data(
+                    results=platform_results, id_to_name=platform_id_to_name,
+                    failed_ids=platform_failed_ids, crawl_time=crawl_time_str, crawl_date=crawl_date
+                )
+                storage = ctx.get_storage_manager()
+                storage.save_news_data(news_data)
+                
+                summary_info["tasks"].append({
+                    "name": "hotlist_crawl",
+                    "success": True,
+                    "count": sum(len(titles) for titles in platform_results.values()),
+                    "failed": platform_failed_ids
+                })
+            else:
+                print("[Pipeline] 热榜平台已禁用，跳过。")
+
+            # 3. 抓取 RSS
+            rss_results = None
+            if include_rss and ctx.rss_enabled:
+                print(f"[Pipeline] 开始抓取 RSS 源...")
+                rss_config = ctx.rss_config
+                # 适配 RSSFetcher 配置格式
+                rss_fetcher_config = {
+                    "request_interval": rss_config.get("REQUEST_INTERVAL", 2000),
+                    "timeout": rss_config.get("TIMEOUT", 15),
+                    "use_proxy": rss_config.get("USE_PROXY", False),
+                    "proxy_url": rss_config.get("PROXY_URL", "") or (config.get("DEFAULT_PROXY", "") if config.get("USE_PROXY") else ""),
+                    "timezone": timezone,
+                    "feeds": config.get("RSS", {}).get("FEEDS", []),
+                    "freshness_filter": rss_config.get("FRESHNESS_FILTER", {})
+                }
+                
+                rss_fetcher = RSSFetcher.from_config(rss_fetcher_config)
+                rss_data = rss_fetcher.fetch_all()
+                
+                # 保存 RSS 数据
+                if storage.save_rss_data(rss_data):
+                    rss_results = rss_data
+                    summary_info["tasks"].append({
+                        "name": "rss_crawl",
+                        "success": True,
+                        "count": sum(len(items) for items in rss_data.items.values()),
+                        "failed": rss_data.failed_ids
+                    })
+                else:
+                    summary_info["tasks"].append({"name": "rss_crawl", "success": False, "error": "保存失败"})
+
+            # 4. 执行统计 (用于生成报告)
+            print("[Pipeline] 准备统计数据并生成报告...")
+            word_groups, filter_words, global_filters = ctx.load_frequency_words()
+            
+            # 读取今日已存储的所有标题（热榜）
+            all_today_results, today_id_to_name, today_title_info = ctx.read_today_titles(quiet=True)
+            new_titles = ctx.detect_new_titles(quiet=True)
+            
+            # 计算热度统计
+            stats, total_titles = ctx.count_frequency(
+                all_today_results, word_groups, filter_words, today_id_to_name,
+                today_title_info, new_titles, mode=ctx.config.get("REPORT_MODE", "current"),
+                global_filters=global_filters, quiet=True
+            )
+            
+            # 如果是平台详情模式，转换数据结构
+            if ctx.display_mode == "platform":
+                stats = convert_keyword_stats_to_platform_stats(stats, ctx.weight_config, ctx.rank_threshold)
+
+            # 处理 RSS 推送数据 (如果抓取了 RSS)
+            rss_items, rss_new_items, raw_rss_items, _ = (None, None, None, set())
+            if rss_results:
+                # 简化处理：将抓取到的原始 RSS 数据转换为统计结构
+                rss_items, rss_new_items, raw_rss_items, _ = self._process_rss_data_shortcut(ctx, rss_results)
+
+            # 5. 执行 AI 分析 (独立于推送)
+            ai_analysis_result = None
+            ai_config = config.get("AI_ANALYSIS", {})
+            if ai_config.get("ENABLED", False):
+                print("[Pipeline] 正在进行 AI 分析...")
+                ai_analyzer = AIAnalyzer(config.get("AI", {}), ai_config, ctx.get_time)
+                
+                # 简单实现：使用当前模式分析热点
+                ai_analysis_result = ai_analyzer.analyze(
+                    stats=stats,
+                    rss_stats=rss_items,
+                    report_mode=ctx.config.get("REPORT_MODE", "current"),
+                    report_type="实时分析报告",
+                    platforms=ctx.platform_ids,
+                    keywords=[s.get("word", "") for s in stats if s.get("word")],
+                    standalone_data=None # 目前暂不传递
+                )
+                
+                summary_info["ai_analyzed"] = ai_analysis_result.success
+                if not ai_analysis_result.success:
+                    summary_info["ai_error"] = ai_analysis_result.error
+
+            # 6. 生成全功能 HTML 报告并同步到 Dashboard
+            html_path = None
+            if save_to_local:
+                # ctx.generate_html 内部已经完成了所有文件写入：
+                #   - output/html/$日期$/$时间$.html  （时间戳快照）
+                #   - output/html/latest/$mode$.html  （最新报告）
+                #   - output/index.html               （Docker Volume 挂载入口）
+                #   - index.html                      （根目录，供 GitHub Pages）
+                # 无需再手动 copy，直接使用返回的快照路径记录即可。
+                print(f"[Pipeline] 正在生成完整报告...")
+                html_path = ctx.generate_html(
+                    stats=stats, total_titles=total_titles, failed_ids=platform_failed_ids,
+                    new_titles=new_titles, id_to_name=today_id_to_name,
+                    mode=ctx.config.get("REPORT_MODE", "current"),
+                    rss_items=rss_items, rss_new_items=rss_new_items,
+                    ai_analysis=ai_analysis_result
+                )
+
+                if html_path:
+                    print(f"[Pipeline] 报告已生成并同步至 Dashboard: {html_path}")
+                    summary_info["dashboard_updated"] = True
+                    summary_info["html_snapshot"] = html_path
+                else:
+                    summary_info["dashboard_updated"] = False
+            # 7. 可选推送通知
+            if send_notification:
+                print("[Pipeline] 正在发送通知推送...")
+                dispatcher = ctx.create_notification_dispatcher()
+                report_data = ctx.prepare_report(
+                    stats=stats, failed_ids=platform_failed_ids,
+                    new_titles=new_titles, id_to_name=today_id_to_name,
+                    mode=ctx.config.get("REPORT_MODE", "current")
+                )
+                
+                notification_results = dispatcher.dispatch_all(
+                    report_data=report_data,
+                    report_type="全流水线报告",
+                    mode=ctx.config.get("REPORT_MODE", "current"),
+                    html_file_path=html_path if save_to_local else None,
+                    rss_items=rss_items,
+                    rss_new_items=rss_new_items,
+                    ai_analysis=ai_analysis_result
+                )
+                summary_info["notifications"] = notification_results
+
+            # 清除缓存
+            get_cache().clear()
+            
+            return {
+                "success": True,
+                "summary": summary_info,
+                "note": "流水线执行成功。Dashboard 已更新。" if summary_info.get("dashboard_updated") else "流水线执行成功。"
+            }
+
+        except Exception as e:
+            import traceback
+            return {
+                "success": False,
+                "error": {
+                    "code": "PIPELINE_ERROR",
+                    "message": str(e),
+                    "traceback": traceback.format_exc()
+                }
+            }
+
+    def _process_rss_data_shortcut(self, ctx, rss_results) -> Tuple:
+        """简化的 RSS 处理逻辑，用于快速构建报告结构"""
+        # 注意：这相当于复用了 NewsAnalyzer 中的相关逻辑
+        # 因为导入 NewsAnalyzer 可能会引起循环导入，所以这里手动处理
+        from trendradar.utils.time import DEFAULT_TIMEZONE
+        
+        # 转换并过滤 RSS
+        rss_items = []
+        rss_new_items = []
+        
+        # 统计逻辑简述：将 RSSData 转换为推送用的 stats 结构
+        for feed_id, items in rss_results.items.items():
+            if items:
+                feed_name = rss_results.id_to_name.get(feed_id, feed_id)
+                # 构建符合 formatter 要求的完整数据结构
+                titles = []
+                for it in items[:10]:
+                    titles.append({
+                        "title": it.title,
+                        "source_name": feed_name,
+                        "time_display": it.published_at or it.crawl_time,
+                        "count": 1,
+                        "ranks": [],
+                        "rank_threshold": 50, # 默认阈值
+                        "url": it.url,
+                        "mobile_url": None,
+                        "is_new": True
+                    })
+                
+                rss_items.append({
+                    "word": feed_name,
+                    "count": len(items),
+                    "titles": titles
+                })
+        
+        return rss_items, [], None, set() # 简化版只返回统计，不重复作为“新增”返回
 
     def _generate_simple_html(self, results: Dict, id_to_name: Dict, failed_ids: List, now) -> str:
         """生成简化的 HTML 报告"""

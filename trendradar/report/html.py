@@ -632,6 +632,83 @@ def render_html_content(
                 }
             }
 
+            /* ===== 手机端折叠优化 ===== */
+
+            /* 大区块折叠标题栏 */
+            .section-collapse-header {
+                display: none; /* 默认隐藏，JS初始化后仅在手机端显示 */
+                align-items: center;
+                justify-content: space-between;
+                padding: 14px 0 12px 0;
+                cursor: pointer;
+                border-bottom: 2px solid #e5e7eb;
+                margin-bottom: 16px;
+                user-select: none;
+                -webkit-tap-highlight-color: transparent;
+            }
+            .section-collapse-header:active { opacity: 0.75; }
+            .section-collapse-header .sch-left {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+            .section-collapse-header .sch-title {
+                font-size: 16px;
+                font-weight: 600;
+                color: #1a1a1a;
+            }
+            .section-collapse-header .sch-count {
+                font-size: 13px;
+                color: #6b7280;
+                font-weight: 400;
+            }
+            .section-collapse-header .sch-arrow {
+                font-size: 13px;
+                color: #9ca3af;
+                transition: transform 0.25s ease;
+                flex-shrink: 0;
+            }
+            .section-collapsed .section-collapse-header .sch-arrow {
+                transform: rotate(-90deg);
+            }
+            .section-collapsible-body {
+                overflow: hidden;
+                transition: max-height 0.3s ease;
+            }
+            .section-collapsed .section-collapsible-body {
+                max-height: 0 !important;
+            }
+
+            /* 暗色模式适配区块标题 */
+            body.dark-mode .section-collapse-header .sch-title { color: #e0e0e0; }
+            body.dark-mode .section-collapse-header { border-bottom-color: #2a2a4a; }
+
+            /* 手机端展开/折叠全部按钮（FAB style） */
+            .fab-toggle-all {
+                display: none;
+                padding: 0 14px;
+                height: 40px;
+                border-radius: 20px;
+                background: #4f46e5;
+                color: white;
+                border: none;
+                cursor: pointer;
+                font-size: 13px;
+                font-weight: 500;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+                white-space: nowrap;
+                align-items: center;
+                gap: 4px;
+                transition: background 0.2s;
+            }
+            .fab-toggle-all:hover { background: #4338ca; }
+            body.dark-mode .fab-toggle-all { background: #533483; }
+
+            @media (max-width: 768px) {
+                .section-collapse-header { display: flex; }
+                .fab-toggle-all { display: inline-flex; }
+            }
+
             /* RSS 订阅内容样式 */
             .rss-section {
                 margin-top: 32px;
@@ -1457,7 +1534,14 @@ def render_html_content(
     if show_new_section and report_data["new_titles"]:
         new_titles_html += f"""
                 <div class="new-section">
-                    <div class="new-section-title">本次新增热点 (共 {report_data['total_new_count']} 条)</div>
+                    <div class="section-collapse-header" onclick="toggleSectionCollapse(this.closest('.new-section'))">
+                        <div class="sch-left">
+                            <div class="sch-title">本次新增热点</div>
+                            <div class="sch-count">{report_data['total_new_count']} 条</div>
+                        </div>
+                        <span class="sch-arrow">▼</span>
+                    </div>
+                    <div class="section-collapsible-body">
                     <div class="new-sources-grid">"""
 
         for source_data in report_data["new_titles"]:
@@ -1515,6 +1599,7 @@ def render_html_content(
 
         new_titles_html += """
                     </div>
+                    </div>
                 </div>"""
 
     # 生成 RSS 统计内容
@@ -1553,10 +1638,18 @@ def render_html_content(
 
         rss_html = f"""
                 <div class="rss-section">
-                    <div class="rss-section-header">
+                    <div class="section-collapse-header" onclick="toggleSectionCollapse(this.closest('.rss-section'))">
+                        <div class="sch-left">
+                            <div class="sch-title">{title}</div>
+                            <div class="sch-count">{total_count} 条</div>
+                        </div>
+                        <span class="sch-arrow">▼</span>
+                    </div>
+                    <div class="rss-section-header" style="display:none">
                         <div class="rss-section-title">{title}</div>
                         <div class="rss-section-count">{total_count} 条</div>
                     </div>
+                    <div class="section-collapsible-body">
                     <div class="rss-feeds-grid">"""
 
         # 按关键词分组渲染（与热榜格式一致）
@@ -1614,6 +1707,7 @@ def render_html_content(
                     </div>"""
 
         rss_html += """
+                    </div>
                     </div>
                 </div>"""
         return rss_html
@@ -1949,6 +2043,7 @@ def render_html_content(
 
         <div class="fab-bar">
             <button class="fab-btn" onclick="window.scrollTo({top:0,behavior:'smooth'})" title="返回顶部">↑</button>
+            <button class="fab-toggle-all" id="fab-toggle-all-btn" onclick="toggleAllSections(this)" title="展开/折叠全部">展开全部</button>
             <button class="fab-btn fab-help">
                 <span>?</span>
                 <div class="fab-tooltip">
@@ -2086,6 +2181,15 @@ def render_html_content(
                     });
                 });
                 initCollapseVisibility();
+
+                // 手机端：默认折叠所有关键词组
+                if (window.innerWidth <= 768 && !document.body.classList.contains('wide-mode')) {
+                    document.querySelectorAll('.word-group').forEach(function(g) {
+                        g.classList.add('collapsed');
+                    });
+                    // 手机端同步折叠大区块
+                    initMobileSectionCollapse();
+                }
             }
 
             function initCollapseVisibility() {
@@ -2101,6 +2205,82 @@ def render_html_content(
                         g.classList.remove('collapsed');
                     });
                 }
+            }
+
+            // === 手机端大区块折叠 ===
+
+            function initMobileSectionCollapse() {
+                // 初始化各大区块的展开高度，以便 CSS transition 能正确运行
+                document.querySelectorAll('.section-collapsible-body').forEach(function(body) {
+                    var h = body.scrollHeight;
+                    body.style.maxHeight = h + 'px';
+                    // 默认折叠大区块
+                    var section = body.closest('.rss-section, .new-section');
+                    if (section) {
+                        section.classList.add('section-collapsed');
+                        body.style.maxHeight = '0';
+                    }
+                });
+            }
+
+            function toggleSectionCollapse(section) {
+                if (!section) return;
+                var isMobile = window.innerWidth <= 768;
+                if (!isMobile) return; // 仅手机端生效
+                var body = section.querySelector('.section-collapsible-body');
+                if (!body) return;
+                var isCollapsed = section.classList.contains('section-collapsed');
+                if (isCollapsed) {
+                    section.classList.remove('section-collapsed');
+                    body.style.maxHeight = body.scrollHeight + 'px';
+                } else {
+                    body.style.maxHeight = body.scrollHeight + 'px';
+                    requestAnimationFrame(function() {
+                        section.classList.add('section-collapsed');
+                        body.style.maxHeight = '0';
+                    });
+                }
+                updateToggleAllBtn();
+            }
+
+            function toggleAllSections(btn) {
+                var allCollapsed = isAllCollapsed();
+                // 切换关键词组
+                document.querySelectorAll('.word-group').forEach(function(g) {
+                    if (allCollapsed) { g.classList.remove('collapsed'); }
+                    else { g.classList.add('collapsed'); }
+                });
+                // 切换大区块
+                document.querySelectorAll('.section-collapsible-body').forEach(function(body) {
+                    var section = body.closest('.rss-section, .new-section');
+                    if (!section) return;
+                    if (allCollapsed) {
+                        section.classList.remove('section-collapsed');
+                        body.style.maxHeight = body.scrollHeight + 'px';
+                    } else {
+                        section.classList.add('section-collapsed');
+                        body.style.maxHeight = '0';
+                    }
+                });
+                btn.textContent = allCollapsed ? '折叠全部' : '展开全部';
+            }
+
+            function isAllCollapsed() {
+                var groups = document.querySelectorAll('.word-group');
+                var sections = document.querySelectorAll('.section-collapsible-body');
+                var totalCollapsed = 0, total = groups.length + sections.length;
+                groups.forEach(function(g) { if (g.classList.contains('collapsed')) totalCollapsed++; });
+                sections.forEach(function(b) {
+                    var s = b.closest('.rss-section, .new-section');
+                    if (s && s.classList.contains('section-collapsed')) totalCollapsed++;
+                });
+                return total > 0 && totalCollapsed === total;
+            }
+
+            function updateToggleAllBtn() {
+                var btn = document.getElementById('fab-toggle-all-btn');
+                if (!btn) return;
+                btn.textContent = isAllCollapsed() ? '展开全部' : '折叠全部';
             }
 
             // 独立展示区 Tab 切换

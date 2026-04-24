@@ -812,30 +812,37 @@ async def check_version(
 
 
 @mcp.tool
-async def trigger_crawl(
-    platforms: Optional[List[str]] = None,
-    save_to_local: bool = False,
-    include_url: bool = False
+async def run_full_pipeline(
+    send_notification: bool = False,
+    include_rss: bool = True,
+    save_to_local: bool = True
 ) -> str:
     """
-    手动触发一次爬取任务（可选持久化）
+    【自动化核心】执行完整的爬取、分析、更新和（可选）推送流水线
+
+    该工具整合了所有自动化流程，是实现完全无人值守运行的最佳方案。
+    执行步骤：
+    1. 抓取所有配置的热榜平台数据
+    2. 抓取所有配置的 RSS 订阅源
+    3. 将数据入库并进行统计
+    4. 执行 AI 智能分析（若配置文件中已开启）
+    5. 生成全功能 HTML 报告并同步覆盖 Dashboard (index.html)
+    6. 根据 send_notification 参数决定是否发送推送通知（飞书/钉钉等）
 
     Args:
-        platforms: 平台ID列表，如 ['zhihu', 'weibo']，不指定则使用所有平台
-        save_to_local: 是否保存到本地 output 目录，默认 False
-        include_url: 是否包含URL链接，默认False（节省token）
+        send_notification: 是否发送推送通知，默认 False
+        include_rss: 是否包含 RSS 抓取，默认 True
+        save_to_local: 是否保存到本地 output 目录，默认 True
 
     Returns:
-        JSON格式的任务状态信息，包含成功/失败平台列表和新闻数据
-
-    Examples:
-        - trigger_crawl(platforms=['zhihu'])
-        - trigger_crawl(save_to_local=True)
+        JSON格式的执行摘要，包含各阶段任务的成功/失败信息
     """
     tools = _get_tools()
     result = await asyncio.to_thread(
-        tools['system'].trigger_crawl,
-        platforms=platforms, save_to_local=save_to_local, include_url=include_url
+        tools['system'].run_full_pipeline,
+        send_notification=send_notification,
+        include_rss=include_rss,
+        save_to_local=save_to_local
     )
     return json.dumps(result, ensure_ascii=False, indent=2)
 
@@ -1183,20 +1190,21 @@ def run_server(
     print("    16. get_system_status       - 获取系统运行状态")
     print("    17. check_version           - 检查版本更新（对比本地与远程版本）")
     print("    18. trigger_crawl           - 手动触发爬取任务")
+    print("    19. run_full_pipeline       - 【核心】执行全流水线（热榜+RSS+AI分析+通知）")
     print()
     print("    === 存储同步工具 ===")
-    print("    19. sync_from_remote        - 从远程存储拉取数据到本地")
-    print("    20. get_storage_status      - 获取存储配置和状态")
-    print("    21. list_available_dates    - 列出本地/远程可用日期")
+    print("    20. sync_from_remote        - 从远程存储拉取数据到本地")
+    print("    21. get_storage_status      - 获取存储配置和状态")
+    print("    22. list_available_dates    - 列出本地/远程可用日期")
     print()
     print("    === 文章内容读取 ===")
-    print("    22. read_article            - 读取单篇文章内容（Markdown格式）")
-    print("    23. read_articles_batch     - 批量读取多篇文章（自动限速）")
+    print("    23. read_article            - 读取单篇文章内容（Markdown格式）")
+    print("    24. read_articles_batch     - 批量读取多篇文章（自动限速）")
     print()
     print("    === 通知推送工具 ===")
-    print("    24. get_channel_format_guide  - 获取渠道格式化策略指南（提示词）")
-    print("    25. get_notification_channels - 获取已配置的通知渠道状态")
-    print("    26. send_notification         - 向通知渠道发送消息（自动适配格式）")
+    print("    25. get_channel_format_guide  - 获取渠道格式化策略指南（提示词）")
+    print("    26. get_notification_channels - 获取已配置的通知渠道状态")
+    print("    27. send_notification         - 向通知渠道发送消息（自动适配格式）")
     print("=" * 60)
     print()
 
